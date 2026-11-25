@@ -55,7 +55,7 @@ class Generator:
         return rows
 
 
-def run_trials(questions, settings, run_python):
+def run_trials(questions, settings, run_python, *, prompt_templates=None):
     import gc
     import torch
     from transformers import set_seed
@@ -71,7 +71,8 @@ def run_trials(questions, settings, run_python):
         generate = Generator(model, tokenizer, settings["batch_size"])
         tools = Toolset(generate, settings, run_python)
         trial_started = time.perf_counter()
-        answers = run_flow(questions, settings, generate, tools.execute)
+        answers = run_flow(questions, settings, generate, tools.execute,
+                           prompt_templates=prompt_templates)
         outputs.append(dict(seed=seed, responses=answers,
                             trial_seconds=time.perf_counter() - trial_started,
                             generation_seconds=generate.seconds,

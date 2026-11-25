@@ -2,10 +2,11 @@
 import ast
 import json
 import re
+from functools import partial
 from . import prompts
 
 
-def request(role, **context):
+def request(role, *, prompt_templates=None, **context):
     if role in ("planner", "executor", "verifier", "generator"):
         labels = {"question": "Query", "tools": "Toolbox Metadata",
                   "sub_goal": "Sub-Goal", "tool": "Tool Name",
@@ -21,7 +22,8 @@ def request(role, **context):
         content = "\n\n".join(sections)
     else:
         content = json.dumps(context, ensure_ascii=False)
-    return [{"role": "system", "content": prompts.PROMPTS[role]},
+    templates = prompts.PROMPTS if prompt_templates is None else prompt_templates
+    return [{"role": "system", "content": templates[role]},
             {"role": "user", "content": content}]
 
 
@@ -63,12 +65,14 @@ def parse_command(text, tool):
     return arguments
 
 
-def run_flow(questions, settings, generate, execute_tool, record_planner=None, execute_tools=None):
+def run_flow(questions, settings, generate, execute_tool, record_planner=None, execute_tools=None,
+             prompt_templates=None):
     """The inference inputs contain questions only, never reference answers."""
     states = [dict(question=q, trajectory=[]) for q in questions]
+    make_request = partial(request, prompt_templates=prompt_templates)
     active = list(range(len(states)))
     for turn in range(1, settings["max_turns"] + 1):
-        plans = generate([request("planner", question=states[i]["question"],
+        plans = generate([make_request("planner", question=states[i]["question"],
                                   tools=prompts.TOOLS, memory=states[i]["trajectory"])
                           for i in active], settings["temperature"], settings["planner_max_new_tokens"])
         executable = []
@@ -83,7 +87,7 @@ def run_flow(questions, settings, generate, execute_tool, record_planner=None, e
             except ValueError as error:
                 entry["result"] = {"error": str(error)}
                 entry["verifier"] = "Invalid action. Conclusion: CONTINUE"
-        commands = generate([request("executor", question=states[i]["question"],
+        commands = generate([make_request("executor", question=states[i]["question"],
                                      **action, metadata=prompts.TOOLS[action["tool"]])
                              for i, action in executable], 0.0, settings["module_max_new_tokens"])
         pending_tools = []
@@ -103,7 +107,7 @@ def run_flow(questions, settings, generate, execute_tool, record_planner=None, e
             results = execute_tools([(tool, arguments) for _, tool, arguments in pending_tools])
             for (i, _, _), result in zip(pending_tools, results):
                 states[i]["trajectory"][-1]["result"] = result
-        reviews = generate([request("verifier", question=states[i]["question"],
+        reviews = generate([make_request("verifier", question=states[i]["question"],
                                     tools=prompts.TOOLS, memory=states[i]["trajectory"])
                             for i, _ in executable], 0.0, settings["module_max_new_tokens"])
         stopped = set()
@@ -116,7 +120,7 @@ def run_flow(questions, settings, generate, execute_tool, record_planner=None, e
         active = [i for i in active if i not in stopped]
         if not active:
             break
-    finals = generate([request("generator", question=s["question"], memory=s["trajectory"])
+    finals = generate([make_request("generator", question=s["question"], memory=s["trajectory"])
                        for s in states], 0.0, settings["max_new_tokens"])
     for state, answer in zip(states, finals):
         state.setdefault("stop_reason", "turn_limit")

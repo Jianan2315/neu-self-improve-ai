@@ -1,154 +1,225 @@
 # Week 09 — Bamboogle experiments
 
-Open the notebooks in local Jupyter:
+Local Jupyter notebooks launch inference or training on Modal and save results locally.
 
-- `01_qwen7b_baseline.ipynb`: Qwen2.5-7B-Instruct direct answering.
-- `02_agentflow.ipynb`: AgentFlow with tool use and an untrained planner. See [agent_flow/README.md](agent_flow/README.md) for its files and API setup.
-- `03_flow_grpo_step_test.ipynb`: one complete Flow-GRPO training update on H200, including training rewards, stage timings and memory peaks. See [flow_grpo/README.md](flow_grpo/README.md).
-- `04_flow_grpo_parallel_test.ipynb`: the same one-step test with concurrent tool tasks and batched Qwen helper requests.
-- `05_agentflow_flow_grpo.ipynb`: ten consecutive Flow-GRPO training updates on the GPU selected in the notebook, then automatic Bamboogle inference and grading for three seeds. Saves the latest cloud checkpoint after each update; see [flow_grpo/README.md](flow_grpo/README.md#full-run).
+| Notebook | Experiment | Implementation |
+| --- | --- | --- |
+| [01_qwen7b_baseline.ipynb](01_qwen7b_baseline.ipynb) | Direct Qwen2.5-7B-Instruct answers | [baseline/](baseline/README.md) |
+| [02_agentflow.ipynb](02_agentflow.ipynb) | AgentFlow with an untrained planner | [agent_flow/](agent_flow/README.md) |
+| [05_agentflow_flow_grpo.ipynb](05_agentflow_flow_grpo.ipynb) | Ten Flow-GRPO updates, followed by Bamboogle evaluation | [flow_grpo/](flow_grpo/README.md) |
+| [06_agentflow_prompt.ipynb](06_agentflow_prompt.ipynb) | Untrained AgentFlow with simplified prompts | [agent_flow_prompt/](agent_flow_prompt/README.md) |
 
 ## Completed experiment results
 
-All three methods were evaluated on the same 125 Bamboogle questions with seeds
-42, 43 and 44, producing 375 answers per method. All answers were graded with
-`gpt-4o-2024-08-06` using the same Appendix E.3-based instructions and reference
-answers. Accuracy below is the mean across the three trials; SD is the sample
-standard deviation across those trials, in percentage points.
+Each method answered the same 125 questions once for each seed (42, 43, 44),
+producing 375 answers. All were graded with `gpt-4o-2024-08-06`, the same
+Appendix E.3-based instructions and reference answers. SD is the sample standard
+deviation across the three trial accuracies, in percentage points (pp).
 
-| Method | Correct answers, seeds 42 / 43 / 44 (each out of 125) | Our accuracy, mean ± SD | Paper accuracy | Our mean minus paper |
+| Method | Correct answers, seeds 42 / 43 / 44 (each out of 125) | Our accuracy, mean ± SD | Paper accuracy | Difference |
 | --- | --- | --- | --- | --- |
-| Qwen2.5-7B-Instruct direct answering | 44 / 49 / 48 | 37.6% ± 2.1 | 12.0% | +25.6 pp |
-| AgentFlow, untrained planner | 49 / 59 / 51 | 42.4% ± 4.2 | 58.4% | −16.0 pp |
+| Direct answering | 44 / 49 / 48 | 37.6% ± 2.1 | 12.0% | +25.6 pp |
+| AgentFlow, untrained planner, adapted paper prompts | 49 / 59 / 51 | 42.4% ± 4.2 | 58.4% | −16.0 pp |
 | AgentFlow with Flow-GRPO, 10 updates | 61 / 57 / 53 | 45.6% ± 3.2 | 69.6% | −24.0 pp |
 
-Paper values are the Bamboogle results in
-[AgentFlow Table 1](https://arxiv.org/html/2510.05592v2#S4.T1).
-The saved runs are, respectively:
+Paper values come from [Table 1](https://arxiv.org/html/2510.05592v2#S4.T1).
+Corresponding saved runs, relative to this directory:
 
 - `outputs/qwen7b-direct-paper-judge-v1/`
 - `outputs/qwen7b-agentflow-paper-prompts-v1/`
 - `outputs/qwen7b-flow-grpo-10steps-h200-v2/`
 
-Each run's `manifest.json` contains its settings and prompts;
-`sequential_response.json` contains its answers and grading decisions. The trained
-run also contains `training_result.json` with the ten completed updates.
+Untrained AgentFlow exceeded direct answering by **4.8 pp**. Training increased
+mean accuracy by **3.2 pp**, or 12 additional correct answers across 375 responses;
+seeds 42 and 44 improved, while seed 43 declined. The ordering matches the paper,
+but its absolute accuracies and 11.2 pp training gain were not reproduced.
+Hardware, scheduling and live search also differed between runs, so this is not
+a fully controlled comparison of learned weights alone.
 
-### Interpretation
+## Differences from the paper and author code
 
-In this experiment, untrained AgentFlow exceeded direct answering by **4.8
-percentage points**. The trained planner exceeded untrained AgentFlow by **3.2
-percentage points**, equivalent to 12 additional correct answers across 375
-responses. The training comparison was positive for seeds 42 and 44 but negative
-for seed 43. These results show a higher average score after the limited training
-run, rather than an improvement in every trial or an established general benefit.
+### Prompts and tool interfaces
 
-The ordering of the three methods matches the paper, but the absolute accuracies
-and improvement sizes do not. The paper's training gain is 11.2 percentage points,
-compared with 3.2 here. This is a resource-limited implementation and evaluation;
-it does not reproduce the paper's reported accuracy levels. The untrained and
-trained evaluations share the module prompts, search backend and grading protocol,
-but differ in hardware and execution scheduling, so the comparison is not a
-strictly isolated test of the learned weights.
+Our AgentFlow prompts are adaptations of Appendix E, not verbatim templates.
+The executor interface was narrowed to simplify local parsing and dispatch:
 
-### Implementation differences and possible explanations
+| Aspect | Paper template / author implementation | Our implementation |
+| --- | --- | --- |
+| Context placement | Context appears within the executor prompt template. | Instructions are a system message; context is a separate user message. |
+| Tool calls per executor response | Template permits at least one call. | Exactly one assignment to `execution`; additional statements are rejected. |
+| Query format | Template demonstrates string and list queries; actual support depends on the selected tool. | Only a nonempty string `query` is accepted. |
+| Second executor example | A list-valued `query`. | A Web Search call containing both `query` and `url`. |
+| Wikipedia Search inputs | `query`; its implementation obtains page URLs internally. | `query` only. |
+| Web Search inputs | `query` and `url`. | `query` and `url`. |
 
-The following are relevant differences or unresolved matches in settings we
-actually use. Their effects on the accuracy gaps have not been isolated by
-controlled experiments.
+The URL requirement for Web Search was **not introduced by our adaptation**.
+Our change was placing a URL-bearing example in the shared executor prompt.
+A Wikipedia URL still belongs to a Web Search call when reading a specified page;
+it does not make `url` a valid argument for Wikipedia Search.
 
-1. **Direct-answer prompt.** Our baseline uses the locally chosen instruction:
-   “Answer the factual question using your own knowledge. You may reason briefly,
-   then give a concise final answer.” We did not find an explicit prompt identified
-   as the direct-answer baseline's template in the paper. Appendix E's AgentFlow
-   module and tool templates do not establish what was sent to that separate
-   baseline. A prompt difference is therefore a plausible explanation for part of
-   the **37.6% versus 12.0%** gap, but the author's actual prompt and its effect
-   remain unverified. Our three trial scores, 35.2%, 39.2% and 38.4%, provide no
-   evidence that this large gap is explained simply by unlucky random seeds.
-2. **Generation settings and prompt adaptations.** Our direct baseline uses
-   temperature 0.7 and a 512-token output limit; the paper does not clearly specify
-   the corresponding complete direct-answer settings. For AgentFlow, the four
-   module prompts follow Appendix E with interface adaptations. Tool descriptions,
-   some helper prompts, and the 512-token executor/verifier/final-answer limits are
-   implementation choices. These can affect reasoning, tool selection and when
-   the agent stops. The detailed adaptations are listed in
-   [agent_flow/README.md](agent_flow/README.md#paper-settings-and-implementation-choices).
-3. **Search evidence.** Our AgentFlow uses OpenAI web search with `gpt-5.4-mini`
-   instead of the authors' Gemini-based Google Search tool. Retrieved pages and
-   summaries can differ, changing the evidence available to both untrained and
-   trained AgentFlow. This difference does not apply to direct answering, which
-   uses no search tools.
-4. **Training budget and parameter updates.** We completed 10 updates on one H200,
-   training only the planner's rank-16 LoRA adapter. Each update used 32 questions
-   and eight trajectories per question: 320 distinct training questions and 2,560
-   trajectories in total. The selected batches contained equal numbers of Search-R1
-   and DeepMath questions. Ten updates, the 1:1 mixture and LoRA configuration are
-   local budget/implementation choices; they are not established matches to the
-   authors' complete training run. The paper reports eight A100 GPUs. The limited
-   update budget and adapter training may contribute to the smaller training gain;
-   GPU count alone does not explain accuracy, and training differences cannot
-   explain the untrained AgentFlow gap.
+The single-call and string-only restrictions were local implementation choices,
+not requirements of the paper, the assignment or a demonstrated GPU limitation.
+The public author repository provides inference, training and benchmark code;
+we could have used it as a reference while retaining a small local implementation.
+The assignment's suggestion to build from scratch did not require these interface
+changes. The missing verification was whether adapted prompts reliably produced
+commands accepted by our narrower parser.
 
-An earlier run with locally written prompts was reported at approximately 61.8%,
-but its answer files are no longer present in the current results directory and
-its complete evaluation conditions could not be rechecked. It is excluded from
-the formal comparison. No additional prompt-only experiment was run because of
-the remaining compute budget, so this project does not establish that prompt
-changes outperform Flow-GRPO training.
+Sources: [paper Appendix E](https://arxiv.org/html/2510.05592v2),
+[author executor](https://github.com/lupantech/AgentFlow/blob/main/agentflow/agentflow/models/executor.py),
+[Wikipedia Search](https://github.com/lupantech/AgentFlow/blob/main/agentflow/agentflow/tools/wikipedia_search/tool.py),
+[Web Search](https://github.com/lupantech/AgentFlow/blob/main/agentflow/agentflow/tools/web_search/tool.py).
 
-## Files
+### Other differences affecting the comparison
+
+- **Direct answering:** our prompt is “Answer the factual question using your own
+  knowledge. You may reason briefly, then give a concise final answer.” We use
+  temperature 0.7 and a 512-token limit. The author's exact direct-answer prompt
+  and complete generation settings have not been verified. These are plausible
+  contributors to the **37.6% versus 12.0%** gap, not established causes. AgentFlow
+  tool errors cannot explain this baseline gap because direct answering uses no tools.
+- **Search and generation:** OpenAI web search with `gpt-5.4-mini` replaces the
+  Gemini-based Google Search tool. Retrieved evidence can differ. Our tool
+  descriptions, helper prompts and 512-token executor/verifier/final-answer limits
+  also include local choices; see [implementation details](agent_flow/README.md#paper-settings-and-implementation-choices).
+- **Training scale:** we completed 10 updates on one H200, with 32 questions and
+  eight trajectories per question per update: 320 distinct questions and 2,560
+  trajectories. Each batch contained 16 Search-R1 and 16 DeepMath questions.
+  The update budget and equal dataset mixture are local choices; the paper reports
+  eight A100 GPUs. These training differences cannot explain the untrained score gap.
+- **LoRA:** the assignment requires LoRA; we train only the planner's rank-16
+  adapter and keep the base weights frozen. The author's current public
+  [training configuration](https://github.com/lupantech/AgentFlow/blob/main/train/config.yaml)
+  does not enable LoRA. It inherits verl's configuration, whose
+  [v0.5.0 default is `lora_rank: 0`](https://github.com/volcengine/verl/blob/v0.5.0/verl/trainer/config/ppo_trainer.yaml).
+  Thus the public default trains the planner without LoRA; the framework supports
+  LoRA, but compatibility with the author's full workflow would need verification.
+  This establishes a public-configuration difference, not the exact settings of
+  every paper experiment. LoRA does not require rewriting tool interfaces or prompts.
+
+## Additional experiment: simplified prompts
+
+Run: `outputs/qwen7b-agentflow-simplified-prompts-v1/`. All Qwen weights remained
+frozen; the four main module prompts were replaced.
+
+| Untrained AgentFlow variant | Seed 42 | Seed 43 | Seed 44 | Mean accuracy ± SD |
+| --- | --- | --- | --- | --- |
+| Paper-template adaptation | 49/125 (39.2%) | 59/125 (47.2%) | 51/125 (40.8%) | 42.40% ± 4.23 pp |
+| Simplified prompts | 86/125 (68.8%) | 85/125 (68.0%) | 88/125 (70.4%) | 69.07% ± 1.22 pp |
+
+The simplified prompts produced **100 additional correct answers**, a **26.67 pp**
+gain. Saved protocols match on model revision, generation settings, seeds, tool
+metadata, helper prompts, search backend and grading. Only the four main prompts
+and method label differ. Live search was not fixed; Modal allocated A100-SXM4
+and A100 PCIe GPUs respectively.
+
+| Module | Paper-template adaptation | Simplified version |
+| --- | --- | --- |
+| Planner | Explain tool choice, then provide context, sub-goal and tool name. | Focus on the next missing fact, reuse established facts and change unsuccessful actions. |
+| Executor | Construction rules and two examples, including a URL-bearing Web Search call. | Return one call; add a URL only for Web Search, taken from context. |
+| Verifier | Review completeness, ambiguity and contradictions. | Distinguish evidence from commands and errors; stop when evidence suffices. |
+| Answer generator | Summarize the process, then answer. | Give the requested fact directly. |
+
+### Main observed failure: executor arguments rejected before tool execution
+
+| Measurement across 375 answers | Paper-template adaptation | Simplified prompts |
+| --- | --- | --- |
+| Rejected planner outputs | 57 | 0 |
+| Rejected executor commands | 1,369 | 0 |
+| Mean interaction rounds per answer | 6.11 | 2.18 |
+| Answers ending at the ten-round limit | 189 | 13 |
+
+The 1,369 rejected executor commands affected 173 of 375 answers:
+**1,350 supplied `url` to Wikipedia Search**, 17 supplied it to OpenAI Search,
+and two supplied `url=None` to Web Search. These are command counts, not distinct
+questions. Our parser rejected them before search execution, so those steps
+provided no retrieved evidence. The simplified run eliminated these parsing
+failures, although other tool errors, such as unavailable webpages, remained.
+
+This locates the main observed failure at the **executor-to-tool interface**.
+The shared URL-bearing example may have encouraged inappropriate arguments for
+other tools, but this mechanism has not been isolated experimentally. Both runs
+used the same parser and restrictions; the simplified prompts worked better with
+that interface. We have not tested whether restoring list queries or multiple
+calls would improve accuracy.
+
+All four prompts changed together. The results therefore do not establish that
+the executor alone explains the gain, that longer prompts are inherently worse,
+or that prompting generally outperforms RL. In particular, **42.4% measures our
+adapted implementation with frequent call failures, not the author's unchanged
+implementation**. The evidence supports an adaptation/compatibility problem;
+it does not demonstrate a defect in the paper or its reported results.
+
+### Executor templates used in the two runs
+
+These are the complete executor system instructions copied from the saved run
+manifests. Both runs additionally supply the same user-message context fields:
+`Query`, `Relevant Data`, `Sub-Goal`, `Tool Name` and `Toolbox Metadata`. The first
+version is our Appendix E.1.2 adaptation, not an unchanged quotation of the paper.
+
+**Paper-template adaptation — `agent_flow/prompts.py`**
+
+```text
+Task: Generate a precise command to execute the selected tool.
+
+Instructions:
+1. Analyze the tool's required parameters from its metadata.
+2. Construct valid Python code that addresses the sub-goal using the provided context and data.
+3. The command must include exactly one call to tool.execute().
+4. The tool.execute() call must be assigned to a variable named execution.
+5. Use exact numbers, strings, and parameters in the tool.execute() call based on the context.
+
+Interface requirements:
+Use literal keyword arguments only. query must be one string, not a list.
+Web Search also requires url as a string. Do not include other Python statements.
+
+Output Format: Present your response in the following structured format. Do not include any extra text or explanations.
+Example 1:
+Generated Command:
+execution = tool.execute(query="Isaac has 100 toys and Masa has 20 toys. How many toys do they have together?")
+Example 2 (Web Search):
+Generated Command:
+execution = tool.execute(query="What is the mass of the Moon?", url="https://en.wikipedia.org/wiki/Moon")
+```
+
+**Simplified version — `agent_flow_prompt/prompts.py`**
+
+```text
+Translate the Sub-Goal and Relevant Data into one call to the selected tool.
+Make the query self-contained; include the necessary names, dates and numbers.
+Follow the tool metadata. Use literal keyword arguments only.
+Return only:
+execution = tool.execute(query="...")
+For Web Search, also include url="..." using a URL supplied in the context.
+Do not add explanations, other statements, imports or a list-valued query.
+```
+
+## Running and saved files
+
+1. Open a notebook locally with this directory as the Jupyter working directory
+   and an authenticated Modal client.
+2. Put `OPENAI_API_KEY` in `.env` beside the notebooks. AgentFlow uses Responses,
+   Embeddings and Chat Completions; see [API setup](agent_flow/README.md#running).
+   `.env` is excluded from Git.
+3. For notebooks 01, 02 and 06, use `RUN_INFERENCE=True` and an unused `RUN_NAME`
+   for new answers. Use `RUN_INFERENCE=False` to read existing answers and
+   `RUN_JUDGE=True` to score them. For notebook 05, use `RUN_TRAINING`; checkpoint
+   and resume settings are described in [the training guide](flow_grpo/README.md#full-run).
+
+All paths below are relative to this directory.
 
 | Path | Contents |
 | --- | --- |
-| `agent_flow/README.md` | AgentFlow file responsibilities, tool setup and implementation choices. |
-| `baseline/README.md` | Python file responsibilities, main functions and execution flow. |
-| `baseline/__init__.py` | Python package initialization and description. |
-| `baseline/config.py` | Model identifier, answer/grading prompts and saved-format version. |
-| `baseline/modal_app.py` | Modal image, model-cache volume, resource allocation and remote entry point. |
-| `baseline/inference.py` | Model loading, batched generation, sequential trials and GPU-memory/timing measurements. |
-| `baseline/results.py` | Benchmark reading, experiment files and saved grading decisions. |
-| `baseline/evaluation.py` | GPT-4o grading and accuracy statistics. |
-| `bamboogle.json` | 125 questions, their identifiers and reference answers. |
-| `outputs/<RUN_NAME>/` | Saved settings, answers, timing and evaluation results. |
-| `compatibility/` | Existing veRL/Flow-GRPO compatibility investigation. |
+| `bamboogle.json` | 125 questions, identifiers and reference answers, converted from `week_08/modal/Bamboogle Prerelease.xlsx` (Sheet1, columns A and E/F). |
+| `outputs/<RUN_NAME>/manifest.json` | Settings, model identity/revision, prompts and tool descriptions. |
+| `outputs/<RUN_NAME>/sequential_response.json` | Three trials, each with its seed, measurements, questions, reference answers, generated answers and grading decisions. AgentFlow also includes interaction histories; shared GPU information and overall timings are outside the trials. |
+| `outputs/<RUN_NAME>/training_result.json` | Flow-GRPO training settings, update metrics and checkpoint information. |
 
-`bamboogle.json` was converted from `week_08/modal/Bamboogle Prerelease.xlsx` (`Sheet1`, question column A and reference-answer columns E/F).
+Grading saves each decision in the answer's `judge` field in
+`sequential_response.json`; the notebook calculates accuracy from those decisions
+and skips answers already graded. No separate prediction or summary files are needed.
 
-## Running
-
-1. Use an authenticated local Modal client (`python -m modal setup` if needed).
-2. Use the folder containing the notebook as the Jupyter working directory, and run the configuration cell.
-3. Set `RUN_INFERENCE=True` to generate answers. The inference cell stops with `run name already used` if `outputs/<RUN_NAME>/` already exists.
-4. Put your OpenAI API key in `.env` beside the notebook, then set `RUN_JUDGE=True` to score saved answers. Keep `RUN_INFERENCE=False` to use existing answers. The scoring cell reads `.env` each time it runs.
-
-```dotenv
-OPENAI_API_KEY=your_api_key_here
-```
-
-AgentFlow uses the same `OPENAI_API_KEY` for search, embeddings and scoring. Enable Responses, Embeddings and Chat Completions access; see [AgentFlow setup](agent_flow/README.md#running).
-
-`.env` is excluded from Git.
-
-## Results and repeat runs
-
-Paths below are relative to the notebook folder. Replace `<RUN_NAME>` with the configured run name.
-
-| Relative path | Contents |
-| --- | --- |
-| `outputs/<RUN_NAME>/manifest.json` | Initial experiment settings, model identity and revision, and generation/grading instructions. AgentFlow also records its module instructions and tool descriptions. |
-| `outputs/<RUN_NAME>/sequential_response.json` | Three trial groups. Each trial contains its seed, measurements and answer records with questions, reference answers, generated answers and grading results. AgentFlow answers also contain their interaction histories. Shared GPU information and overall timings are stored outside the trial groups. |
-
-Scoring reads `outputs/<RUN_NAME>/sequential_response.json` and saves each decision in the corresponding answer's `judge` field in that file. The notebook calculates accuracy from those decisions. Already graded answers are skipped.
-
-Answers are stored once inside the result file. Each update is written to a temporary file and then replaces the result file. Inference errors stop the notebook before the answer file is written. The run directory and manifest remain; use a new RUN_NAME or delete that directory before another inference attempt.
-
-To run inference again, choose an unused `RUN_NAME` or delete the previous run directory yourself. To grade or display an existing run, keep its `RUN_NAME` and set `RUN_INFERENCE=False`.
-
-For baseline regrading with the updated paper instructions, set `REUSE_ANSWERS_FROM`
-to the original run, use an unused `RUN_NAME`, and keep `RUN_INFERENCE=False`.
-This creates a copy with ungraded answers and preserves the original run. To resume
-the copy, set `REUSE_ANSWERS_FROM=None`. Generation timings in the copy remain those
-of the source run. See [baseline/README.md](baseline/README.md#regrading-saved-answers).
-
-The cloud App names are `week09-qwen7b-sequential-baseline` and `week09-agentflow`; `RUN_NAME` names the local experiment directory. GPU requests use `A100-80GB`; the actual allocated GPU name is recorded with the results.
+`RUN_NAME` identifies the local result directory, not the Modal App. For another
+inference run, choose an unused name or remove the previous result directory.
+A failed inference can leave its directory and manifest behind. Baseline regrading
+without new inference is described in [baseline/README.md](baseline/README.md#regrading-saved-answers).
