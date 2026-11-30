@@ -1,0 +1,8 @@
+__pycache__/
+.ipynb_checkpoints/
+.env
+*.pt
+*.safetensors
+
+# Upstream reference checkout; required data is bundled in data/.
+/CORA-Learning-to-trade-like-an-expert-main/
